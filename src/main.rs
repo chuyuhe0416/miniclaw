@@ -21,6 +21,7 @@ use providers::{
     gemini::GeminiProvider,
     ollama::OllamaProvider,
     openai::OpenAIProvider,
+    openai_codex::OpenAICodexProvider,
     CompletionRequest, Provider, ProviderRegistry, Role, StopReason,
 };
 use session::SessionStore;
@@ -108,6 +109,16 @@ impl AppState {
             if let Some(ref url) = copilot.base_url {
                 provider = provider.with_base_url(url.clone());
             }
+            providers.register(Box::new(provider));
+        }
+
+        // OpenAI Codex (ChatGPT OAuth)
+        if config.oauth.openai_codex_access_token.is_some() || config.oauth.openai_codex_refresh_token.is_some() {
+            let provider = OpenAICodexProvider::new(
+                config.oauth.openai_codex_access_token.clone(),
+                config.oauth.openai_codex_refresh_token.clone(),
+                config.oauth.openai_codex_expires_at,
+            );
             providers.register(Box::new(provider));
         }
         

@@ -7,6 +7,7 @@ pub mod deepseek;
 pub mod gemini;
 pub mod ollama;
 pub mod copilot;
+pub mod openai_codex;
 
 use anyhow::Result;
 use async_trait::async_trait;
