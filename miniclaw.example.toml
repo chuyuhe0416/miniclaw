@@ -1,0 +1,45 @@
+# MiniClaw 配置文件
+# 🦞 Lightweight AI Gateway
+
+# 默认使用的模型
+default_model = "anthropic/claude-sonnet-4-20250514"
+
+# 系统提示（可选）
+# system_prompt = "你是一个有帮助的AI助手。"
+
+# 允许使用的用户ID列表（空 = 允许所有人）
+# allowed_users = [123456789]
+
+[providers.anthropic]
+api_key = "sk-ant-xxx"  # 替换为你的 API key
+# base_url = "https://api.anthropic.com"  # 可选，自定义端点
+
+[providers.openai]
+api_key = "sk-xxx"  # 替换为你的 API key
+# base_url = "https://api.openai.com"
+
+[providers.deepseek]
+api_key = "sk-xxx"  # 替换为你的 API key
+# base_url = "https://api.deepseek.com"
+
+[providers.gemini]
+api_key = "xxx"  # 替换为你的 API key
+# base_url = "https://generativelanguage.googleapis.com"
+
+[providers.ollama]
+base_url = "http://localhost:11434"
+
+[providers.copilot]
+# GitHub OAuth token - 获取方式:
+# 1. 安装 GitHub CLI: brew install gh
+# 2. 登录: gh auth login
+# 3. 获取 token: gh auth token
+oauth_token = "gho_xxx"
+# base_url = "https://api.githubcopilot.com"  # 可选
+
+[telegram]
+bot_token = "123456:ABC-DEF..."  # 替换为你的 Telegram bot token
+
+[session]
+max_history = 50  # 每个会话保留的最大消息数
+timeout_seconds = 0  # 会话超时（0 = 永不过期）

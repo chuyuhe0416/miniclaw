@@ -1,0 +1,20 @@
+# Rust
+/target/
+
+# Local workspace artifacts (do not commit)
+/memory/
+/MEMORY.md
+/screenshots/
+/tts_output/
+/canvas/
+
+# Config & secrets
+miniclaw.toml
+config.toml
+secrets.toml
+.env
+
+# Editor
+.DS_Store
+.idea/
+.vscode/

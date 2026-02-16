@@ -1,0 +1,7 @@
+[2m2026-02-16T07:17:03.937321Z[0m [32m INFO[0m [2mminiclaw[0m[2m:[0m 🦞 MiniClaw starting...
+[2m2026-02-16T07:17:03.937470Z[0m [33m WARN[0m [2mminiclaw[0m[2m:[0m No AI providers configured! Set at least one API key.
+[2m2026-02-16T07:17:04.034335Z[0m [32m INFO[0m [2mminiclaw::providers[0m[2m:[0m Registered provider: github-copilot
+[2m2026-02-16T07:17:04.034956Z[0m [32m INFO[0m [2mminiclaw[0m[2m:[0m 📜 Loaded persona from workspace files
+[2m2026-02-16T07:17:04.082247Z[0m [32m INFO[0m [2mminiclaw[0m[2m:[0m 🚀 Bot connected! Listening for messages...
+[2m2026-02-16T07:17:09.935548Z[0m [31mERROR[0m [2mteloxide::error_handlers[0m[2m:[0m An error from the update listener: Api(TerminatedByOtherGetUpdates)
+[2m2026-02-16T07:17:16.532996Z[0m [31mERROR[0m [2mteloxide::error_handlers[0m[2m:[0m An error from the update listener: Api(TerminatedByOtherGetUpdates)
