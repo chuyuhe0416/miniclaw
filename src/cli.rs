@@ -32,6 +32,12 @@ pub enum Commands {
         force: bool,
     },
 
+    /// OAuth authentication management
+    Auth {
+        #[command(subcommand)]
+        command: AuthCommands,
+    },
+
     /// Run basic self-checks (config, secrets permissions, write access)
     Doctor {
         /// Workspace directory to check (defaults to config.workspace or ~/.miniclaw)
@@ -51,6 +57,21 @@ pub enum Commands {
     },
 }
 
+#[derive(Debug, Subcommand)]
+pub enum AuthCommands {
+    /// Login with a provider OAuth flow
+    Login {
+        /// Provider: openai-codex | gemini-cli | github-copilot
+        provider: String,
+    },
+    /// Show OAuth status for supported providers
+    Status,
+    /// Remove OAuth credentials for one provider
+    Logout {
+        /// Provider: openai-codex | gemini-cli | github-copilot
+        provider: String,
+    },
+}
 pub fn default_workspace_dir() -> std::path::PathBuf {
     let home = dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
     home.join(".miniclaw")

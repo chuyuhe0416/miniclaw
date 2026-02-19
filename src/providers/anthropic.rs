@@ -144,6 +144,7 @@ impl Provider for AnthropicProvider {
             output_tokens: Some(claude_resp.usage.output_tokens),
             tool_calls: None,
             stop_reason: None,
+            usage: None,
         })
     }
     

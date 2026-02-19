@@ -1,6 +1,6 @@
 //! Google Gemini provider
 
-use super::{CompletionRequest, CompletionResponse, Message, Provider, Role, StreamChunk};
+use super::{usage_from_headers, CompletionRequest, CompletionResponse, Message, Provider, Role, StreamChunk};
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use futures::{Stream, StreamExt};
@@ -10,15 +10,28 @@ use std::pin::Pin;
 
 pub struct GeminiProvider {
     client: Client,
-    api_key: String,
+    auth: GeminiAuth,
     base_url: String,
+}
+
+enum GeminiAuth {
+    ApiKey(String),
+    OAuthBearer(String),
 }
 
 impl GeminiProvider {
     pub fn new(api_key: String) -> Self {
         Self {
             client: Client::new(),
-            api_key,
+            auth: GeminiAuth::ApiKey(api_key),
+            base_url: "https://generativelanguage.googleapis.com".to_string(),
+        }
+    }
+
+    pub fn from_oauth(access_token: String) -> Self {
+        Self {
+            client: Client::new(),
+            auth: GeminiAuth::OAuthBearer(access_token),
             base_url: "https://generativelanguage.googleapis.com".to_string(),
         }
     }
@@ -141,18 +154,31 @@ impl Provider for GeminiProvider {
             }),
         };
         
-        let url = format!(
-            "{}/v1beta/models/{}:generateContent?key={}",
-            self.base_url, model, self.api_key
-        );
-        
-        let resp = self.client
+        let url = match &self.auth {
+            GeminiAuth::ApiKey(key) => format!(
+                "{}/v1beta/models/{}:generateContent?key={}",
+                self.base_url, model, key
+            ),
+            GeminiAuth::OAuthBearer(_) => format!(
+                "{}/v1beta/models/{}:generateContent",
+                self.base_url, model
+            ),
+        };
+
+        let mut req = self.client
             .post(&url)
-            .header("Content-Type", "application/json")
+            .header("Content-Type", "application/json");
+
+        if let GeminiAuth::OAuthBearer(token) = &self.auth {
+            req = req.header("Authorization", format!("Bearer {}", token));
+        }
+
+        let resp = req
             .json(&gemini_req)
             .send()
             .await?;
         
+        let usage = usage_from_headers(resp.headers());
         if !resp.status().is_success() {
             let status = resp.status();
             let body = resp.text().await?;
@@ -173,6 +199,7 @@ impl Provider for GeminiProvider {
             output_tokens: gemini_resp.usage_metadata.as_ref().and_then(|u| u.candidates_token_count),
             tool_calls: None,
             stop_reason: None,
+            usage,
         })
     }
     
@@ -192,14 +219,26 @@ impl Provider for GeminiProvider {
             }),
         };
         
-        let url = format!(
-            "{}/v1beta/models/{}:streamGenerateContent?key={}",
-            self.base_url, model, self.api_key
-        );
-        
-        let resp = self.client
+        let url = match &self.auth {
+            GeminiAuth::ApiKey(key) => format!(
+                "{}/v1beta/models/{}:streamGenerateContent?key={}",
+                self.base_url, model, key
+            ),
+            GeminiAuth::OAuthBearer(_) => format!(
+                "{}/v1beta/models/{}:streamGenerateContent",
+                self.base_url, model
+            ),
+        };
+
+        let mut req = self.client
             .post(&url)
-            .header("Content-Type", "application/json")
+            .header("Content-Type", "application/json");
+
+        if let GeminiAuth::OAuthBearer(token) = &self.auth {
+            req = req.header("Authorization", format!("Bearer {}", token));
+        }
+
+        let resp = req
             .json(&gemini_req)
             .send()
             .await?;

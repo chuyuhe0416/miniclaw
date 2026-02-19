@@ -75,6 +75,29 @@ cargo build --release
 - `/clear` - 清除对话历史
 - `/status` - 查看状态
 
+## OAuth 认证（类似 OpenClaw）
+
+支持三种认证方式：
+
+- `openai-codex`（PKCE + Authorization Code）
+- `gemini-cli`（Google PKCE + Authorization Code）
+- `github-copilot`（GitHub Device Code）
+
+示例：
+
+```bash
+# 登录
+miniclaw auth login openai-codex
+miniclaw auth login gemini-cli
+miniclaw auth login github-copilot
+
+# 查看状态
+miniclaw auth status
+
+# 注销
+miniclaw auth logout openai-codex
+```
+
 ## 支持的模型
 
 ### Anthropic

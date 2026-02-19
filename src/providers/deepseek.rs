@@ -133,6 +133,7 @@ impl Provider for DeepSeekProvider {
             output_tokens: deepseek_resp.usage.as_ref().map(|u| u.completion_tokens),
             tool_calls: None,
             stop_reason: None,
+            usage: None,
         })
     }
     

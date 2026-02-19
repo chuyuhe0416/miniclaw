@@ -71,9 +71,18 @@ pub async fn run(config_path: PathBuf, workspace_override: Option<PathBuf>) -> R
     if cfg.providers.ollama.is_some() {
         providers_ok += 1;
     }
+    if cfg.oauth.openai_codex_refresh_token.is_some() {
+        providers_ok += 1;
+    }
+    if cfg.oauth.google_gemini_refresh_token.is_some() {
+        providers_ok += 1;
+    }
+    if cfg.oauth.github_copilot_token.is_some() {
+        providers_ok += 1;
+    }
 
     if providers_ok == 0 {
-        return Err(anyhow!("no AI providers configured (set at least one key or enable ollama)"));
+        return Err(anyhow!("no AI providers configured (set at least one key, oauth login, or enable ollama)"));
     }
 
     Ok(())

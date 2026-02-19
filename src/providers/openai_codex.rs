@@ -10,7 +10,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-use super::{CompletionRequest, CompletionResponse, Message, Provider, Role, StopReason, StreamChunk};
+use super::{usage_from_headers, CompletionRequest, CompletionResponse, Message, Provider, Role, StopReason, StreamChunk};
 use crate::oauth::refresh_openai_codex_token;
 use base64::Engine;
 
@@ -157,6 +157,7 @@ impl OpenAICodexProvider {
             .context("codex request")?;
 
         let status = resp.status();
+        let usage = usage_from_headers(resp.headers());
         if !status.is_success() {
             let txt = resp.text().await.unwrap_or_default();
             return Err(anyhow!("codex http {}: {}", status, txt));
@@ -209,6 +210,7 @@ impl OpenAICodexProvider {
             output_tokens: None,
             tool_calls: None,
             stop_reason: Some(StopReason::EndTurn),
+            usage,
         })
     }
 }

@@ -1,7 +1,7 @@
 //! GitHub Copilot provider
 //! Uses OpenAI-compatible API with GitHub's endpoint
 
-use super::{CompletionRequest, CompletionResponse, Message, Provider, Role, StreamChunk, ToolCall, StopReason};
+use super::{usage_from_headers, CompletionRequest, CompletionResponse, Message, Provider, Role, StreamChunk, ToolCall, StopReason};
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use futures::{Stream, StreamExt};
@@ -336,6 +336,7 @@ impl Provider for CopilotProvider {
             .send()
             .await?;
         
+        let usage = usage_from_headers(resp.headers());
         if !resp.status().is_success() {
             let status = resp.status();
             let body = resp.text().await?;
@@ -381,6 +382,7 @@ impl Provider for CopilotProvider {
             output_tokens: copilot_resp.usage.as_ref().map(|u| u.completion_tokens),
             tool_calls,
             stop_reason,
+            usage,
         })
     }
     

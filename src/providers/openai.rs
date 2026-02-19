@@ -1,6 +1,6 @@
 //! OpenAI provider
 
-use super::{CompletionRequest, CompletionResponse, Message, Provider, Role, StreamChunk};
+use super::{usage_from_headers, CompletionRequest, CompletionResponse, Message, Provider, Role, StreamChunk};
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use futures::{Stream, StreamExt};
@@ -114,6 +114,7 @@ impl Provider for OpenAIProvider {
             .send()
             .await?;
         
+        let usage = usage_from_headers(resp.headers());
         if !resp.status().is_success() {
             let status = resp.status();
             let body = resp.text().await?;
@@ -133,6 +134,7 @@ impl Provider for OpenAIProvider {
             output_tokens: openai_resp.usage.as_ref().map(|u| u.completion_tokens),
             tool_calls: None,
             stop_reason: None,
+            usage,
         })
     }
     

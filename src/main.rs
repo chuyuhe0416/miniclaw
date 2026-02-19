@@ -33,12 +33,20 @@ use teloxide::{prelude::*, types::ParseMode};
 use tokio::sync::RwLock;
 use clap::Parser;
 
+#[derive(Debug, Clone)]
+struct UsageSnapshot {
+    provider: String,
+    windows: Vec<providers::UsageWindow>,
+    updated_at: chrono::DateTime<chrono::Utc>,
+}
+
 /// Application state shared across handlers
 struct AppState {
     config: Config,
     providers: ProviderRegistry,
     sessions: SessionStore,
     tools: ToolRegistry,
+    usage_snapshots: Arc<RwLock<HashMap<i64, UsageSnapshot>>>,
 }
 
 impl AppState {
@@ -84,6 +92,9 @@ impl AppState {
                 }
                 providers.register(Box::new(provider));
             }
+        } else if let Some(ref token) = config.oauth.google_gemini_access_token {
+            let provider = GeminiProvider::from_oauth(token.clone());
+            providers.register(Box::new(provider));
         }
         
         if let Some(ref ollama) = config.providers.ollama {
@@ -131,6 +142,7 @@ impl AppState {
             providers,
             sessions,
             tools,
+            usage_snapshots: Arc::new(RwLock::new(HashMap::new())),
         }
     }
     
@@ -176,6 +188,9 @@ async fn main() -> Result<()> {
         crate::cli::Commands::Init { workspace, force } => {
             let ws = workspace.unwrap_or_else(crate::cli::default_workspace_dir);
             crate::commands::init::run(ws, force).await
+        }
+        crate::cli::Commands::Auth { command } => {
+            crate::commands::auth::run(config_path, command).await
         }
         crate::cli::Commands::Doctor { workspace } => {
             crate::commands::doctor::run(config_path, workspace).await
@@ -557,14 +572,43 @@ async fn handle_command(
             let providers = state_read.providers.list();
             let current_model = state_read.sessions.get_model(user_id).await
                 .unwrap_or_else(|| state_read.config.default_model.clone());
+
+            let usage_line = {
+                let usage_guard = state_read.usage_snapshots.read().await;
+                if let Some(snap) = usage_guard.get(&user_id) {
+                    let mut parts = Vec::new();
+                    for w in &snap.windows {
+                        let pct = match (w.remaining, w.limit) {
+                            (Some(r), Some(l)) if l > 0.0 => Some((r / l * 100.0).clamp(0.0, 100.0)),
+                            _ => None,
+                        };
+                        let left = pct.map(|p| format!("{:.0}% left", p)).unwrap_or_else(|| "unknown left".to_string());
+                        let reset = w.reset_seconds
+                            .map(format_remaining)
+                            .unwrap_or_else(|| "unknown reset".to_string());
+                        parts.push(format!("{} {} ⏱{}", w.name, left, reset));
+                    }
+                    if parts.is_empty() {
+                        "📊 Usage: unavailable".to_string()
+                    } else {
+                        let age_sec = (chrono::Utc::now() - snap.updated_at).num_seconds().max(0);
+                        format!("📊 Usage: {} · src {} · {}s ago", parts.join(" · "), snap.provider, age_sec)
+                    }
+                } else {
+                    "📊 Usage: unavailable (no provider headers yet)".to_string()
+                }
+            };
             
             let status = format!(
-                "🦞 *MiniClaw 状态*\n\n\
-                📊 活跃会话: {}\n\
-                🤖 当前模型: `{}`\n\
-                🔌 已配置提供商: {}",
-                session_count,
+                "🦞 MiniClaw\n\n\
+                🧠 Model: {}\n\
+                📚 Context: session messages dynamic\n\
+                {}\n\
+                🧵 Sessions: {}\n\
+                🔌 Providers: {}",
                 current_model,
+                usage_line,
+                session_count,
                 providers.join(", ")
             );
             
@@ -641,7 +685,18 @@ async fn process_message(
         
         // Get response
         tracing::info!("Agent loop iteration {} - calling {} with model {}", iteration, provider.name(), model);
+        let provider_name = provider.name().to_string();
         let response = provider.complete(request).await?;
+
+        if let Some(usage) = response.usage.clone() {
+            let usage_store = state_read.usage_snapshots.clone();
+            let mut guard = usage_store.write().await;
+            guard.insert(user_id, UsageSnapshot {
+                provider: provider_name,
+                windows: usage.windows,
+                updated_at: chrono::Utc::now(),
+            });
+        }
         
         if let (Some(input), Some(output)) = (response.input_tokens, response.output_tokens) {
             tracing::info!("Tokens: {} in, {} out", input, output);
@@ -714,6 +769,22 @@ async fn process_message(
     }
     
     Ok((final_response, pending_attachments))
+}
+
+fn format_remaining(sec: i64) -> String {
+    let mut s = sec.max(0);
+    let d = s / 86400;
+    s %= 86400;
+    let h = s / 3600;
+    s %= 3600;
+    let m = s / 60;
+    if d > 0 {
+        format!("{}d {}h", d, h)
+    } else if h > 0 {
+        format!("{}h {}m", h, m)
+    } else {
+        format!("{}m", m)
+    }
 }
 
 fn split_message(text: &str, max_len: usize) -> Vec<&str> {

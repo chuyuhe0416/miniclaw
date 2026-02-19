@@ -143,6 +143,7 @@ impl Provider for OllamaProvider {
             output_tokens: ollama_resp.eval_count,
             tool_calls: None,
             stop_reason: None,
+            usage: None,
         })
     }
     
