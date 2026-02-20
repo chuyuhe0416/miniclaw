@@ -111,14 +111,16 @@ impl OpenAICodexProvider {
             if m.role == Role::System {
                 continue;
             }
-            let role = match m.role {
-                Role::User => "user",
-                Role::Assistant => "assistant",
-                Role::System => "system",
+            
+            let (role_str, type_str) = match m.role {
+                Role::User => ("user", "input_text"),
+                Role::Assistant => ("assistant", "output_text"),
+                Role::System => continue,
             };
+
             out.push(serde_json::json!({
-                "role": role,
-                "content": [{"type": "input_text", "text": m.content}]
+                "role": role_str,
+                "content": [{"type": type_str, "text": m.content}]
             }));
         }
         out
