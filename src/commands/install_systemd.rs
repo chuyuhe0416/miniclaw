@@ -14,17 +14,38 @@ pub async fn run(user: Option<String>, enable_now: bool) -> Result<()> {
 
     let exe = std::env::current_exe().context("resolve current executable")?;
     let target_bin = PathBuf::from("/usr/local/bin/miniclaw");
-    tokio::fs::copy(&exe, &target_bin)
-        .await
-        .with_context(|| format!("copy {} -> {}", exe.display(), target_bin.display()))?;
 
-    // Ensure executable bit
+    // Copy to a temp file first, then atomically rename into place.
+    // This avoids ETXTBSY when the currently running binary path equals target.
+    let target_dir = target_bin
+        .parent()
+        .ok_or_else(|| anyhow!("invalid target path: {}", target_bin.display()))?;
+    let tmp_bin = target_dir.join(format!(
+        ".miniclaw.tmp.{}.{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+
+    tokio::fs::copy(&exe, &tmp_bin)
+        .await
+        .with_context(|| format!("copy {} -> {}", exe.display(), tmp_bin.display()))?;
+
+    // Ensure executable bit on temp file before swap.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mut perm = std::fs::metadata(&target_bin)?.permissions();
+        let mut perm = std::fs::metadata(&tmp_bin)?.permissions();
         perm.set_mode(0o755);
-        std::fs::set_permissions(&target_bin, perm)?;
+        std::fs::set_permissions(&tmp_bin, perm)?;
+    }
+
+    if let Err(e) = tokio::fs::rename(&tmp_bin, &target_bin).await {
+        // best-effort cleanup
+        let _ = tokio::fs::remove_file(&tmp_bin).await;
+        return Err(e).with_context(|| format!("rename {} -> {}", tmp_bin.display(), target_bin.display()));
     }
 
     let run_user = user.or_else(|| std::env::var("SUDO_USER").ok())

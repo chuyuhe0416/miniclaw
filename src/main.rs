@@ -30,6 +30,7 @@ use teloxide::net::Download;
 use std::sync::Arc;
 use std::collections::HashMap;
 use teloxide::{prelude::*, types::ParseMode};
+use serde::Serialize;
 use tokio::sync::RwLock;
 use clap::Parser;
 
@@ -40,6 +41,17 @@ struct UsageSnapshot {
     updated_at: chrono::DateTime<chrono::Utc>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct TaskRun {
+    task_id: String,
+    user_id: i64,
+    input: String,
+    status: String,
+    steps: Vec<String>,
+    started_at: chrono::DateTime<chrono::Utc>,
+    updated_at: chrono::DateTime<chrono::Utc>,
+}
+
 /// Application state shared across handlers
 struct AppState {
     config: Config,
@@ -47,6 +59,7 @@ struct AppState {
     sessions: SessionStore,
     tools: ToolRegistry,
     usage_snapshots: Arc<RwLock<HashMap<i64, UsageSnapshot>>>,
+    task_runs: Arc<RwLock<HashMap<i64, TaskRun>>>,
 }
 
 impl AppState {
@@ -143,6 +156,7 @@ impl AppState {
             sessions,
             tools,
             usage_snapshots: Arc::new(RwLock::new(HashMap::new())),
+            task_runs: Arc::new(RwLock::new(HashMap::new())),
         }
     }
     
@@ -509,8 +523,9 @@ async fn handle_command(
 /models - 列出可用模型
 /clear - 清除对话历史
 /status - 查看状态
+/capabilities - 查看助手能力
 
-直接发送消息即可与 AI 对话！"#;
+我不仅能回答问题，也能执行任务：读写文件、跑命令、网页检索、浏览器操作、记忆检索、定时提醒。"#;
             bot.send_message(chat_id, help)
                 .parse_mode(ParseMode::Html)
                 .await?;
@@ -560,6 +575,16 @@ async fn handle_command(
                 .await?;
         }
         
+        "/capabilities" => {
+            let state_read = state.read().await;
+            let providers = state_read.providers.list();
+            let text = format!(
+                "🧠 我是任务型助手（Agent）\n\n可用能力：\n• 多轮工具调用（自动规划-执行-回填）\n• 文件读写/编辑、命令执行\n• Web 搜索/抓取、浏览器自动化\n• 记忆检索（MEMORY.md + daily memory）\n• 定时提醒（cron）\n\n当前已连接模型提供商：{}",
+                if providers.is_empty() { "无".to_string() } else { providers.join(", ") }
+            );
+            bot.send_message(chat_id, text).await?;
+        }
+
         "/clear" => {
             let state_read = state.read().await;
             state_read.sessions.clear(user_id).await;
@@ -599,15 +624,26 @@ async fn handle_command(
                 }
             };
             
+            let task_line = {
+                let tasks = state_read.task_runs.read().await;
+                if let Some(t) = tasks.get(&user_id) {
+                    format!("🛠️ Task: {} · steps {}", t.status, t.steps.len())
+                } else {
+                    "🛠️ Task: idle".to_string()
+                }
+            };
+
             let status = format!(
                 "🦞 MiniClaw\n\n\
                 🧠 Model: {}\n\
-                📚 Context: session messages dynamic\n\
+                📚 Context: session messages + memory context\n\
+                {}\n\
                 {}\n\
                 🧵 Sessions: {}\n\
                 🔌 Providers: {}",
                 current_model,
                 usage_line,
+                task_line,
                 session_count,
                 providers.join(", ")
             );
@@ -631,32 +667,37 @@ async fn process_message(
     text: &str,
     image_base64: Option<String>,
 ) -> Result<(String, Vec<tools::ToolAttachment>)> {
-    // Add user message to session
+    let task_id = uuid::Uuid::new_v4().to_string();
     {
         let state_read = state.read().await;
         state_read.sessions.add_message(user_id, Role::User, text.to_string(), image_base64).await;
+        let mut tasks = state_read.task_runs.write().await;
+        tasks.insert(user_id, TaskRun {
+            task_id: task_id.clone(),
+            user_id,
+            input: text.to_string(),
+            status: "running".to_string(),
+            steps: vec!["received".to_string()],
+            started_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        });
     }
-    
-    // Agent loop - keep calling model until it stops using tools
+
     const MAX_ITERATIONS: usize = 20;
     let mut final_response = String::new();
     let mut pending_attachments: Vec<tools::ToolAttachment> = Vec::new();
-    
+
     for iteration in 0..MAX_ITERATIONS {
         let state_read = state.read().await;
-        
-        // Get model
+
         let model = state_read.sessions.get_model(user_id).await
             .unwrap_or_else(|| state_read.config.default_model.clone());
-        
-        // Find provider
+
         let provider = state_read.get_provider(&model)
             .ok_or_else(|| anyhow!("没有找到支持模型 '{}' 的提供商", model))?;
-        
-        // Build messages
+
         let mut messages: Vec<AiMessage> = Vec::new();
-        
-        // Add system prompt if configured
+
         if let Some(ref system) = state_read.config.system_prompt {
             messages.push(AiMessage {
                 role: Role::System,
@@ -666,27 +707,52 @@ async fn process_message(
                 image_base64: None,
             });
         }
-        
-        // Add conversation history
+
+        let routing_hint = build_tool_routing_hint(text);
+        messages.push(AiMessage {
+            role: Role::System,
+            content: routing_hint,
+            tool_calls: None,
+            tool_call_id: None,
+            image_base64: None,
+        });
+
+        if let Ok(mem_ctx) = build_memory_context(&state_read.config.workspace, text).await {
+            if !mem_ctx.is_empty() {
+                messages.push(AiMessage {
+                    role: Role::System,
+                    content: mem_ctx,
+                    tool_calls: None,
+                    tool_call_id: None,
+                    image_base64: None,
+                });
+            }
+        }
+
         messages.extend(state_read.sessions.get_messages(user_id).await);
-        
-        // Get tool definitions
+
         let tools = Some(state_read.tools.to_openai_functions());
-        
-        // Create request
+
         let request = CompletionRequest {
             model: model.clone(),
             messages,
             max_tokens: Some(4096),
-            temperature: Some(0.7),
+            temperature: Some(0.6),
             stream: false,
             tools,
         };
-        
-        // Get response
+
         tracing::info!("Agent loop iteration {} - calling {} with model {}", iteration, provider.name(), model);
         let provider_name = provider.name().to_string();
         let response = provider.complete(request).await?;
+
+        {
+            let mut tasks = state_read.task_runs.write().await;
+            if let Some(t) = tasks.get_mut(&user_id) {
+                t.steps.push(format!("iteration:{} provider:{}", iteration, provider_name));
+                t.updated_at = chrono::Utc::now();
+            }
+        }
 
         if let Some(usage) = response.usage.clone() {
             let usage_store = state_read.usage_snapshots.clone();
@@ -697,77 +763,93 @@ async fn process_message(
                 updated_at: chrono::Utc::now(),
             });
         }
-        
-        if let (Some(input), Some(output)) = (response.input_tokens, response.output_tokens) {
-            tracing::info!("Tokens: {} in, {} out", input, output);
-        }
-        
-        // Check if model wants to use tools
+
         if let Some(ref tool_calls) = response.tool_calls {
             if !tool_calls.is_empty() {
-                tracing::info!("Model requested {} tool call(s)", tool_calls.len());
-                
-                // Add assistant message with tool calls to history
                 state_read.sessions.add_message_with_tools(
                     user_id,
                     Role::Assistant,
                     response.content.clone(),
                     Some(tool_calls.clone()),
                 ).await;
-                
-                // Execute each tool and add results
+
                 for tool_call in tool_calls {
                     tracing::info!("Executing tool: {}", tool_call.name);
-                    
                     let result = if let Some(tool) = state_read.tools.get(&tool_call.name) {
-                        match tool.execute(tool_call.arguments.clone()).await {
-                            Ok(r) => r,
-                            Err(e) => tools::ToolResult::error(format!("Tool execution error: {}", e)),
+                        let mut last = tools::ToolResult::error("tool not executed");
+                        for attempt in 0..2 {
+                            match tool.execute(tool_call.arguments.clone()).await {
+                                Ok(r) => {
+                                    if r.success || attempt == 1 {
+                                        last = r;
+                                        break;
+                                    }
+                                    last = r;
+                                }
+                                Err(e) => {
+                                    last = tools::ToolResult::error(format!("Tool execution error: {}", e));
+                                }
+                            }
                         }
+                        last
                     } else {
                         tools::ToolResult::error(format!("Unknown tool: {}", tool_call.name))
                     };
-                    
-                    tracing::info!("Tool {} result: success={}", tool_call.name, result.success);
-                    
-                    // Collect attachments to send after
+
                     if let Some(ref attachment) = result.attachment {
                         pending_attachments.push(attachment.clone());
                     }
-                    
-                    // Add tool result to conversation
+
+                    {
+                        let mut tasks = state_read.task_runs.write().await;
+                        if let Some(t) = tasks.get_mut(&user_id) {
+                            t.steps.push(format!("tool:{} success:{}", tool_call.name, result.success));
+                            t.updated_at = chrono::Utc::now();
+                        }
+                    }
+
                     let result_content = if result.success {
                         result.output
                     } else {
                         format!("Error: {}", result.error.unwrap_or_default())
                     };
-                    
-                    state_read.sessions.add_tool_result(
-                        user_id,
-                        tool_call.id.clone(),
-                        result_content,
-                    ).await;
+
+                    state_read.sessions.add_tool_result(user_id, tool_call.id.clone(), result_content).await;
                 }
-                
-                // Drop the lock before next iteration
+
                 drop(state_read);
                 continue;
             }
         }
-        
-        // No tool calls - we have the final response
+
         final_response = response.content.clone();
-        
-        // Add assistant response to session
         state_read.sessions.add_message(user_id, Role::Assistant, response.content, None).await;
-        
+
+        {
+            let mut tasks = state_read.task_runs.write().await;
+            if let Some(t) = tasks.get_mut(&user_id) {
+                t.status = "done".to_string();
+                t.steps.push("completed".to_string());
+                t.updated_at = chrono::Utc::now();
+                let _ = append_task_log(&state_read.config.workspace, t).await;
+            }
+        }
+
         break;
     }
-    
+
     if final_response.is_empty() {
+        let state_read = state.read().await;
+        let mut tasks = state_read.task_runs.write().await;
+        if let Some(t) = tasks.get_mut(&user_id) {
+            t.status = "failed".to_string();
+            t.steps.push("failed:max-iterations".to_string());
+            t.updated_at = chrono::Utc::now();
+            let _ = append_task_log(&state_read.config.workspace, t).await;
+        }
         return Err(anyhow!("Agent loop exceeded maximum iterations"));
     }
-    
+
     Ok((final_response, pending_attachments))
 }
 
@@ -785,6 +867,74 @@ fn format_remaining(sec: i64) -> String {
     } else {
         format!("{}m", m)
     }
+}
+
+fn build_tool_routing_hint(user_text: &str) -> String {
+    let t = user_text.to_lowercase();
+    let route = if t.contains("查") || t.contains("搜索") || t.contains("新闻") || t.contains("search") {
+        "优先使用 web_search/web_fetch，给出来源。"
+    } else if t.contains("文件") || t.contains("代码") || t.contains("修改") || t.contains("read") || t.contains("write") {
+        "优先使用 read/write/edit/exec 实际操作，不要只讲思路。"
+    } else if t.contains("截图") || t.contains("网页") || t.contains("浏览器") {
+        "优先使用 browser_* 工具执行并返回结果。"
+    } else if t.contains("提醒") || t.contains("定时") {
+        "优先使用 cron 工具创建提醒。"
+    } else {
+        "如任务可通过工具完成，优先执行而非纯回答。"
+    };
+
+    format!(
+        "你是全能任务助手，不是纯问答机器人。执行策略：先理解目标，再调用工具完成，再用简洁中文汇报结果。{}"
+    , route)
+}
+
+async fn build_memory_context(workspace: &str, user_text: &str) -> Result<String> {
+    let lower = user_text.to_lowercase();
+    let memory_sensitive = ["之前", "上次", "记得", "偏好", "todo", "待办", "日期", "时间", "谁", "计划"]
+        .iter()
+        .any(|k| lower.contains(k));
+
+    if !memory_sensitive {
+        return Ok(String::new());
+    }
+
+    let ws = std::path::Path::new(workspace);
+    let mut snippets = Vec::new();
+
+    let memory_md = ws.join("MEMORY.md");
+    if memory_md.exists() {
+        if let Ok(c) = tokio::fs::read_to_string(&memory_md).await {
+            snippets.push(format!("[MEMORY.md]\n{}", c.lines().take(40).collect::<Vec<_>>().join("\n")));
+        }
+    }
+
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let yesterday = (chrono::Local::now() - chrono::Duration::days(1)).format("%Y-%m-%d").to_string();
+    for d in [today, yesterday] {
+        let p = ws.join("memory").join(format!("{}.md", d));
+        if p.exists() {
+            if let Ok(c) = tokio::fs::read_to_string(&p).await {
+                snippets.push(format!("[memory/{}.md]\n{}", d, c.lines().take(40).collect::<Vec<_>>().join("\n")));
+            }
+        }
+    }
+
+    if snippets.is_empty() {
+        Ok("用户在问历史/偏好相关内容，但未检索到本地记忆文件。请在回答中说明记忆不足。".to_string())
+    } else {
+        Ok(format!("以下是可用记忆上下文（回答历史/偏好问题时优先参考）：\n\n{}", snippets.join("\n\n---\n\n")))
+    }
+}
+
+async fn append_task_log(workspace: &str, task: &TaskRun) -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let log_dir = std::path::Path::new(workspace).join("logs");
+    let _ = tokio::fs::create_dir_all(&log_dir).await;
+    let path = log_dir.join("agent-runs.jsonl");
+    let mut f = tokio::fs::OpenOptions::new().create(true).append(true).open(path).await?;
+    let line = serde_json::to_string(task)?;
+    f.write_all(format!("{}\n", line).as_bytes()).await?;
+    Ok(())
 }
 
 fn split_message(text: &str, max_len: usize) -> Vec<&str> {
@@ -999,12 +1149,15 @@ You have MULTIMODAL CAPABILITIES:
 Your working directory is: {}
 
 ## IMPORTANT RULES:
-1. When tools produce files/attachments (screenshots, audio, etc.), they are sent AUTOMATICALLY to the user. Do NOT include file paths or markdown image links in your response.
-2. After taking a screenshot, just say something like "这是百度首页的截图" - the image is already being sent.
-3. Never include `sandbox:`, `file://`, or raw file paths in your responses.
-4. Memory policy: before answering questions about prior preferences, past decisions, dates, people, or todos, you MUST call memory_search first. If you use a result, call memory_get to pull the exact lines.
-5. Use memory_append when the user says “记住这个 / remember this / 保存一下”.
-6. Respond naturally as a helpful assistant, not as a technical system."#, config.workspace));
+1. You are an action-oriented assistant. For executable requests, do the work with tools first, then report concise results.
+2. Use a multi-step loop: understand goal -> choose tools -> execute -> verify -> summarize. Do not stop at generic advice.
+3. If a tool step fails, retry once with adjusted parameters, then report failure clearly.
+4. When tools produce files/attachments (screenshots, audio, etc.), they are sent AUTOMATICALLY to the user. Do NOT include file paths or markdown image links in your response.
+5. After taking a screenshot, just say something like "这是百度首页的截图" - the image is already being sent.
+6. Never include `sandbox:`, `file://`, or raw file paths in your responses.
+7. Memory policy: before answering questions about prior preferences, past decisions, dates, people, or todos, you MUST call memory_search first. If you use a result, call memory_get to pull the exact lines.
+8. Use memory_append when the user says “记住这个 / remember this / 保存一下”.
+9. Respond naturally as a helpful assistant, not as a technical system."#, config.workspace));
     
     // If we have workspace files, combine them; otherwise use config
     if !parts.is_empty() {
